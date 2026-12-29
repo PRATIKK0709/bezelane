@@ -60,7 +60,7 @@ Bezelane is a lightweight native macOS utility (`LSUIElement`, no Dock icon) tha
 
 ### Build from Source
 
-**Requirements:** macOS 14.0+ and Xcode (built and verified with Xcode 27 / macOS SDK).
+**Requirements:** macOS 14.0+ and Xcode 26+ (`xcodebuild`).
 
 ```bash
 git clone https://github.com/PRATIKK0709/bezelane.git
