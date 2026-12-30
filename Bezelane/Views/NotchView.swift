@@ -13,13 +13,20 @@ struct NotchView: View {
     private var openHeight: CGFloat { model.openHeight }
     private var height: CGFloat { model.expanded ? openHeight : geometry.notchHeight }
 
+    private var expandAnimation: Animation? {
+        guard !reduceMotion else { return nil }
+        return model.expanded
+            ? .spring(response: 0.36, dampingFraction: 0.86)
+            : .spring(response: 0.30, dampingFraction: 0.94)
+    }
+
     var body: some View {
         let shape = NotchShape(flare: flare, radius: model.expanded ? 24 : 10)
         ZStack(alignment: .top) {
             if model.expanded {
                 openContent
                     .frame(width: Metrics.openWidth, height: openHeight, alignment: .top)
-                    .transition(.opacity)
+                    .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .top)))
             } else if model.showWings {
                 closedContent.transition(.opacity)
             }
@@ -29,25 +36,30 @@ struct NotchView: View {
             if model.expanded {
                 NotchHalftoneBackground()
                     .overlay {
-                        // The reset labels sit lower when there is no account switcher.
+                        let midStop: CGFloat = switch model.tab {
+                        case .controls: 0.69
+                        case .codex: model.accounts.count > 1 ? 0.55 : 0.63
+                        case .antigravity: model.antigravity.groups.count > 1 ? 0.55 : 0.63
+                        }
                         LinearGradient(stops: [
                             .init(color: .clear, location: 0.30),
                             .init(color: .black.opacity(0.65), location: 0.46),
-                            .init(color: .black.opacity(0.69), location: model.controls ? 0.69 : (model.accounts.count > 1 ? 0.55 : 0.63)),
-                            .init(color: .clear, location: model.controls ? 0.77 : 0.72),
+                            .init(color: .black.opacity(0.69), location: midStop),
+                            .init(color: .clear, location: model.tab == .controls ? 0.77 : 0.72),
                             .init(color: .clear, location: 0.79),
                             .init(color: .black.opacity(0.65), location: 0.89)
                         ], startPoint: .top, endPoint: .bottom)
                     }
-                    .frame(width: Metrics.openWidth + Metrics.openFlare * 2, height: openHeight)
-                    .opacity(!model.controls && model.isAddingAccount ? 0.4 : 1)
+                    .frame(width: Metrics.openWidth + Metrics.openFlare * 2, height: openHeight, alignment: .bottom)
+                    .clipped()
+                    .opacity(model.tab == .codex && model.isAddingAccount ? 0.4 : 1)
                     .transition(.opacity)
             }
         }
         .background(Color.black)
         .clipShape(shape)
-        .animation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.92), value: model.expanded)
-        .animation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.92), value: openHeight)
+        .animation(expandAnimation, value: model.expanded)
+        .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.88), value: openHeight)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .ignoresSafeArea()
         .foregroundStyle(.white)
@@ -58,14 +70,21 @@ struct NotchView: View {
     // MARK: Closed
 
     private var closedContent: some View {
-        let window = model.selected.flatMap { model.stats[$0.id]?.tightest }
+        let provider = model.effectiveWingProvider
+        let remaining = model.closedWingRemaining
         return HStack(spacing: 0) {
-            CodexMark()
-                .frame(width: Metrics.wing)
+            Group {
+                if provider == .antigravity {
+                    AntigravityMark(size: 16)
+                } else {
+                    CodexMark(size: 18)
+                }
+            }
+            .frame(width: Metrics.wing)
             Color.clear.frame(width: geometry.notchWidth)
             HStack(spacing: 5) {
-                LimitRing(remaining: window?.remaining ?? 0, diameter: 13.5, lineWidth: 2.5)
-                Text(window.map { "\($0.remaining)%" } ?? "–")
+                LimitRing(remaining: remaining ?? 0, diameter: 13.5, lineWidth: 2.5)
+                Text(remaining.map { "\($0)%" } ?? "–")
                     .font(.system(size: 11, weight: .semibold).monospacedDigit())
             }
             .frame(width: Metrics.wing)
@@ -79,10 +98,13 @@ struct NotchView: View {
         VStack(spacing: 0) {
             topBar
             VStack(alignment: .leading, spacing: 10) {
-                if model.controls {
+                switch model.tab {
+                case .controls:
                     ControlPanel(model: model)
-                } else {
+                case .codex:
                     CodexLimitsView(model: model)
+                case .antigravity:
+                    AntigravityLimitsView(model: model)
                 }
             }
             .padding(.horizontal, 18)
@@ -95,32 +117,30 @@ struct NotchView: View {
     private var topBar: some View {
         let side = (Metrics.openWidth - geometry.notchWidth) / 2
         return HStack(spacing: 0) {
-            HStack(spacing: 4) {
-                Button { model.controls = true; model.confirmingRemove = false } label: {
+            HStack(spacing: 2) {
+                tabButton(.controls, "Mac controls") {
                     Image(systemName: "slider.horizontal.3")
-                        .frame(width: 32, height: 25)
-                        .background(model.controls ? Night.sky.opacity(0.24) : .clear, in: Capsule())
+                        .font(.system(size: 12, weight: .medium))
                 }
-                .accessibilityAddTraits(model.controls ? .isSelected : [])
-                .accessibilityLabel("Mac controls").help("Mac controls")
-                Button { model.controls = false } label: {
-                    CodexMark().frame(width: 32, height: 25)
-                        .background(model.controls ? .clear : Night.sky.opacity(0.24), in: Capsule())
+                tabButton(.codex, "Codex limits") {
+                    CodexMark(size: 16)
                 }
-                .accessibilityAddTraits(model.controls ? [] : .isSelected)
-                .help("Codex limits")
+                tabButton(.antigravity, "Antigravity limits") {
+                    AntigravityMark(size: 15)
+                }
             }
             .buttonStyle(.plain)
-            .padding(.leading, 14)
+            .padding(.leading, 10)
             .frame(width: side, alignment: .leading)
 
             Color.clear.frame(width: geometry.notchWidth)
 
             HStack(spacing: 0) {
-                if model.controls {
+                switch model.tab {
+                case .controls:
                     Text("Bezelane").font(.system(size: 12, weight: .semibold))
                         .lineLimit(1).minimumScaleFactor(0.85)
-                } else {
+                case .codex:
                     IconButton(model.refreshing ? "hourglass" : "arrow.clockwise", "Refresh") {
                         Task { await model.refresh() }
                     }
@@ -131,6 +151,11 @@ struct NotchView: View {
                         model.loginError = nil
                     }
                     .disabled(model.login != nil || model.accounts.isEmpty)
+                case .antigravity:
+                    IconButton(model.refreshingAntigravity ? "hourglass" : "arrow.clockwise", "Refresh Antigravity") {
+                        Task { await model.refreshAntigravity() }
+                    }
+                    .disabled(model.refreshingAntigravity)
                 }
                 IconButton(model.pinned ? "pin.fill" : "pin", model.pinned ? "Unpin" : "Keep open") {
                     model.pinned.toggle()
@@ -141,5 +166,19 @@ struct NotchView: View {
             .frame(width: side, alignment: .trailing)
         }
         .frame(height: max(geometry.notchHeight, 30))
+    }
+
+    private func tabButton<Label: View>(_ tab: NotchTab, _ label: String,
+                                        @ViewBuilder icon: () -> Label) -> some View {
+        let active = model.tab == tab
+        return Button { model.selectTab(tab) } label: {
+            icon()
+                .frame(width: 27, height: 24)
+                .background(active ? Night.sky.opacity(0.24) : .clear, in: Capsule())
+                .contentShape(Capsule())
+        }
+        .accessibilityAddTraits(active ? .isSelected : [])
+        .accessibilityLabel(label)
+        .help(label)
     }
 }

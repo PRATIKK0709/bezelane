@@ -22,6 +22,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private var timers: [Timer] = []
     private var cancellables: Set<AnyCancellable> = []
+    private var isPanelOpen = false
     private var insideTicks = 0
     private var outsideTicks = 0
 
@@ -49,23 +50,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self, selector: #selector(measureScreen),
             name: NSApplication.didChangeScreenParametersNotification, object: nil)
 
-        Publishers.CombineLatest3(model.$controls, model.$track, model.$keepPlaybackVisible)
+        Publishers.CombineLatest3(model.$tab, model.$track, model.$keepPlaybackVisible)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _, _, _ in
-                guard let self, self.model.expanded else { return }
+                guard let self, self.isPanelOpen, self.model.expanded else { return }
                 self.updateExpandedHeight(self.model.openHeight)
             }
             .store(in: &cancellables)
+
+        Task.detached { NotchHalftoneBackground.prewarm() }
 
         timers = [
             Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
                 Task { @MainActor [weak self] in self?.trackMouse() }
             },
             Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in
-                Task { @MainActor [weak self] in await self?.model.refresh() }
+                Task { @MainActor [weak self] in await self?.model.refreshAll() }
             }
         ]
-        Task { await model.refresh() }
+        Task { await model.refreshAll() }
     }
 
     /// Reads the real notch size from macOS, so it lines up at any display scaling.
@@ -87,7 +90,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             g.notchWidth = 180
         }
         model.geometry = g
-        panel.setFrame(frame(expanded: model.expanded), display: true)
+        panel.setFrame(frame(expanded: isPanelOpen), display: true)
     }
 
     private func frame(expanded: Bool) -> NSRect {
@@ -100,13 +103,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func updateExpandedHeight(_ targetHeight: CGFloat) {
-        guard model.expanded else { return }
+        guard isPanelOpen, model.expanded else { return }
         let targetFrame = frame(expanded: true)
         if targetHeight >= panel.frame.height {
             panel.setFrame(targetFrame, display: true)
         } else {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.38) { [weak self] in
-                guard let self, self.model.expanded, self.model.openHeight == targetHeight else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.42) { [weak self] in
+                guard let self, self.isPanelOpen, self.model.expanded, self.model.openHeight == targetHeight else { return }
                 self.panel.setFrame(self.frame(expanded: true), display: true)
             }
         }
@@ -114,33 +117,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func trackMouse() {
         let mouse = NSEvent.mouseLocation
-        let area = frame(expanded: model.expanded)
+        let area = frame(expanded: isPanelOpen)
         let inside = mouse.x >= area.minX && mouse.x <= area.maxX
             && mouse.y >= area.minY && mouse.y <= area.maxY + 1
         insideTicks = inside ? insideTicks + 1 : 0
         outsideTicks = inside ? 0 : outsideTicks + 1
 
-        if !model.expanded && insideTicks == 1 && !model.pinned {
+        if !isPanelOpen && insideTicks == 1 && !model.pinned {
             Task { await model.refreshPlayback() }
         }
-        if !model.expanded && (insideTicks >= 2 || model.pinned) {
+        if !isPanelOpen && (insideTicks >= 2 || model.pinned) {
             open()
-        } else if model.expanded && !model.pinned && outsideTicks >= 5 && NSEvent.pressedMouseButtons == 0 {
+        } else if isPanelOpen && !model.pinned && outsideTicks >= 5 && NSEvent.pressedMouseButtons == 0 {
             close()
         }
     }
 
     private func open() {
-        model.setExpanded(true)
-        panel.setFrame(frame(expanded: true), display: true)
-        Task { await model.refreshPlayback() }
+        guard !isPanelOpen else { return }
+        isPanelOpen = true
+        // Pre-size the transparent panel first so SwiftUI animates cleanly out of the closed notch.
+        panel.setFrame(frame(expanded: true), display: false)
+        panel.contentView?.layoutSubtreeIfNeeded()
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.isPanelOpen else { return }
+            self.model.beginExpand()
+            Task { await self.model.refreshPlayback() }
+        }
     }
 
     private func close() {
-        model.setExpanded(false)
-        // Shrink the window after the animation, so it never blocks clicks underneath.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
-            guard let self, !self.model.expanded else { return }
+        guard isPanelOpen else { return }
+        isPanelOpen = false
+        model.beginCollapse()
+        // Wait for the collapse spring to settle before shrinking NSPanel and clearing transient state.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.44) { [weak self] in
+            guard let self, !self.isPanelOpen, !self.model.expanded else { return }
+            self.model.finishCollapse()
             self.panel.setFrame(self.frame(expanded: false), display: true)
         }
     }
@@ -151,7 +164,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem.button?.setAccessibilityLabel("Bezelane")
         let menu = NSMenu()
         menu.addItem(withTitle: "Open (keep open)", action: #selector(pinOpen), keyEquivalent: "")
-        menu.addItem(withTitle: "Refresh Codex", action: #selector(refreshNow), keyEquivalent: "r")
+        menu.addItem(withTitle: "Refresh limits", action: #selector(refreshNow), keyEquivalent: "r")
         let wings = menu.addItem(withTitle: "Show percentage beside notch",
                                  action: #selector(toggleWings(_:)), keyEquivalent: "")
         wings.state = model.showWings ? .on : .off
@@ -170,9 +183,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem.menu = menu
     }
 
-    @objc private func pinOpen() { model.pinned = true }
+    @objc private func pinOpen() {
+        model.pinned = true
+        open()
+    }
 
-    @objc private func refreshNow() { Task { await model.refresh() } }
+    @objc private func refreshNow() { Task { await model.refreshAll() } }
 
     @objc private func toggleBrowser(_ item: NSMenuItem) {
         guard let key = item.representedObject as? String else { return }

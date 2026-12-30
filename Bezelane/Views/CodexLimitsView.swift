@@ -17,31 +17,9 @@ struct CodexLimitsView: View {
     }
 
     private func avatar(_ account: Account, size: CGFloat) -> some View {
-        let url = model.stats[account.id]?.profile?.picture
-        return AsyncImage(url: url?.scheme == "https" ? url : nil) { image in
-            image.resizable().scaledToFill()
-        } placeholder: {
-            // A stable, symmetric pixel portrait for accounts without a photo.
-            let seed = (account.email ?? account.id.uuidString).utf8.reduce(UInt32(5381)) { $0 &* 33 &+ UInt32($1) }
-            let color = Color(hue: 0.50 + Double(seed % 160) / 1000, saturation: 0.52, brightness: 1)
-            Canvas { context, bounds in
-                let unit = bounds.width / 9
-                for row in 0..<5 {
-                    for col in 0..<5 {
-                        let bit = row * 3 + min(col, 4 - col)
-                        guard seed & (1 << bit) != 0 || (row == 2 && col == 2) else { continue }
-                        let rect = CGRect(x: CGFloat(col + 2) * unit, y: CGFloat(row + 2) * unit,
-                                          width: unit, height: unit)
-                        context.fill(Path(ellipseIn: rect), with: .color(color))
-                    }
-                }
-            }
-            .background(color.opacity(0.18)).background(Night.slate)
-        }
-        .id(account.id)
-        .frame(width: size, height: size)
-        .clipShape(Circle())
-        .accessibilityHidden(true)
+        PixelAvatar(seedKey: account.email ?? account.id.uuidString,
+                    imageURL: model.stats[account.id]?.profile?.picture,
+                    size: size)
     }
 
     private var accountSwitcher: some View {
@@ -95,7 +73,15 @@ struct CodexLimitsView: View {
             }
             if let windows = stats?.rate?.windows, !windows.isEmpty {
                 HStack(spacing: 12) {
-                    ForEach(windows.indices, id: \.self) { limitRing(windows[$0]) }
+                    ForEach(windows.indices, id: \.self) { index in
+                        let window = windows[index]
+                        LimitWindowRow(
+                            remaining: window.remaining,
+                            title: window.windowDurationMins == nil ? "Limit" : "\(Format.window(window.windowDurationMins)) limit",
+                            resetText: Format.reset(window.resetsAt),
+                            diameter: model.accounts.count > 1 ? 54 : 70
+                        )
+                    }
                 }
                 .padding(.vertical, model.accounts.count > 1 ? 3 : 14)
             } else {
@@ -108,29 +94,6 @@ struct CodexLimitsView: View {
             footer(account, stats)
                 .frame(maxHeight: .infinity, alignment: .bottom)
         }
-    }
-
-    private func limitRing(_ window: RateWindow) -> some View {
-        let diameter: CGFloat = model.accounts.count > 1 ? 54 : 70
-        return HStack(spacing: 10) {
-            ZStack {
-                LimitRing(remaining: window.remaining, diameter: diameter, lineWidth: 5)
-                VStack(spacing: 0) {
-                    Text("\(window.remaining)%")
-                        .font(.system(size: diameter > 54 ? 16 : 12, weight: .semibold, design: .rounded).monospacedDigit())
-                    Text("left").font(.system(size: 10)).foregroundStyle(.white.opacity(0.7))
-                }
-                .allowsHitTesting(false)
-            }
-            VStack(alignment: .leading, spacing: 3) {
-                Text(window.windowDurationMins == nil ? "Limit" : "\(Format.window(window.windowDurationMins)) limit")
-                    .font(.system(size: 12, weight: .semibold))
-                Text(Format.reset(window.resetsAt))
-                    .font(.system(size: 11)).foregroundStyle(.white.opacity(0.75))
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .combine)
     }
 
     private func footer(_ account: Account, _ stats: AccountStats?) -> some View {

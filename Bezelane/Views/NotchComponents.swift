@@ -1,6 +1,7 @@
 import SwiftUI
+import CoreGraphics
 
-enum Metrics {
+nonisolated enum Metrics {
     static let wing: CGFloat = 58
     static let openWidth: CGFloat = 392
     static let openHeight: CGFloat = 232
@@ -46,58 +47,83 @@ struct NotchShape: Shape {
     }
 }
 
-struct NotchHalftoneBackground: View {
-    private let pitch: CGFloat = 4.6
-    private let levels = 48
+private nonisolated enum HalftoneTexture {
+    static let pitch: CGFloat = 4.6
+    static let levels = 48
+    static let scale: CGFloat = 2
+    static let image: CGImage? = render()
 
-    var body: some View {
-        Canvas(opaque: true, rendersAsynchronously: true) { context, size in
-            context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(.black))
-            guard size.width > 0, size.height > 0 else { return }
+    private static func render() -> CGImage? {
+        let width = Metrics.openWidth + Metrics.openFlare * 2
+        let height = Metrics.openHeight
+        let pixelW = Int(width * scale)
+        let pixelH = Int(height * scale)
+        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(
+                  data: nil,
+                  width: pixelW,
+                  height: pixelH,
+                  bitsPerComponent: 8,
+                  bytesPerRow: 0,
+                  space: colorSpace,
+                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              ) else { return nil }
 
-            var cells = Array(repeating: Path(), count: levels + 1)
-            var dots = Array(repeating: Path(), count: levels + 1)
-            let row = pitch / 2
-            let h = pitch / 2 + 0.25   // slight overlap hides seams
+        // Flip to top-left origin so coordinates match SwiftUI Canvas geometry.
+        ctx.translateBy(x: 0, y: CGFloat(pixelH))
+        ctx.scaleBy(x: scale, y: -scale)
 
-            for r in 0...Int(size.height / row) + 1 {
-                for k in 0...Int(size.width / pitch) + 1 {
-                    let y = CGFloat(r) * row
-                    let odd = r % 2 == 1
+        ctx.setFillColor(red: 0, green: 0, blue: 0, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
 
-                    // Colour cell
-                    let x = CGFloat(k) * pitch + (odd ? row : 0)
-                    let l = light(x / size.width, y / size.height)
-                    let i = Int(l * CGFloat(levels))
-                    cells[i].move(to: CGPoint(x: x - h, y: y))
-                    cells[i].addLine(to: CGPoint(x: x, y: y - h))
-                    cells[i].addLine(to: CGPoint(x: x + h, y: y))
-                    cells[i].addLine(to: CGPoint(x: x, y: y + h))
-                    cells[i].closeSubpath()
+        let cells = (0...levels).map { _ in CGMutablePath() }
+        let dots = (0...levels).map { _ in CGMutablePath() }
+        let row = pitch / 2
+        let h = pitch / 2 + 0.25   // slight overlap hides seams
 
-                    // Dark dot: smaller where the wave is brighter
-                    let dx = CGFloat(k) * pitch + (odd ? 0 : row)
-                    let dl = light(dx / size.width, y / size.height)
-                    let radius = pitch * (0.34 - 0.12 * dl)
-                    dots[Int(dl * CGFloat(levels))].addEllipse(in: CGRect(
-                        x: dx - radius, y: y - radius,
-                        width: radius * 2, height: radius * 2))
-                }
-            }
+        for r in 0...Int(height / row) + 1 {
+            for k in 0...Int(width / pitch) + 1 {
+                let y = CGFloat(r) * row
+                let odd = r % 2 == 1
 
-            for i in 0...levels {
-                context.fill(cells[i], with: .color(shade(CGFloat(i) / CGFloat(levels))))
-            }
-            for i in 0...levels {
-                context.fill(dots[i], with: .color(shade(CGFloat(i) / CGFloat(levels) * 0.22)))
+                // Colour cell
+                let x = CGFloat(k) * pitch + (odd ? row : 0)
+                let l = light(x / width, y / height)
+                let i = Int(l * CGFloat(levels))
+                cells[i].move(to: CGPoint(x: x - h, y: y))
+                cells[i].addLine(to: CGPoint(x: x, y: y - h))
+                cells[i].addLine(to: CGPoint(x: x + h, y: y))
+                cells[i].addLine(to: CGPoint(x: x, y: y + h))
+                cells[i].closeSubpath()
+
+                // Dark dot: smaller where the wave is brighter
+                let dx = CGFloat(k) * pitch + (odd ? 0 : row)
+                let dl = light(dx / width, y / height)
+                let radius = pitch * (0.34 - 0.12 * dl)
+                dots[Int(dl * CGFloat(levels))].addEllipse(in: CGRect(
+                    x: dx - radius, y: y - radius,
+                    width: radius * 2, height: radius * 2))
             }
         }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
+
+        for i in 0...levels {
+            let color = shade(CGFloat(i) / CGFloat(levels))
+            ctx.setFillColor(red: color.r, green: color.g, blue: color.b, alpha: 1)
+            ctx.addPath(cells[i])
+            ctx.fillPath()
+        }
+        for i in 0...levels {
+            let color = shade(CGFloat(i) / CGFloat(levels) * 0.22)
+            ctx.setFillColor(red: color.r, green: color.g, blue: color.b, alpha: 1)
+            ctx.addPath(dots[i])
+            ctx.fillPath()
+        }
+
+        return ctx.makeImage()
     }
 
     /// Brightness (0...1) at a normalised point.
-    private func light(_ u: CGFloat, _ v: CGFloat) -> CGFloat {
+    private static func light(_ u: CGFloat, _ v: CGFloat) -> CGFloat {
         func band(_ center: CGFloat, _ width: CGFloat, _ strength: CGFloat) -> CGFloat {
             let d = (v - center) / width
             return strength * exp(-d * d)
@@ -123,8 +149,8 @@ struct NotchHalftoneBackground: View {
         return min(l, 1)
     }
 
-    private func shade(_ l: CGFloat) -> Color {
-        let stops: [(at: CGFloat, r: Double, g: Double, b: Double)] = [
+    private static func shade(_ l: CGFloat) -> (r: CGFloat, g: CGFloat, b: CGFloat) {
+        let stops: [(at: CGFloat, r: CGFloat, g: CGFloat, b: CGFloat)] = [
             (0.00, 0, 0, 0),
             (0.20, 11, 19, 40),
             (0.42, 30, 58, 112),
@@ -134,11 +160,32 @@ struct NotchHalftoneBackground: View {
         ]
         let j = stops.firstIndex { $0.at >= l } ?? stops.count - 1
         let b = stops[max(j, 1)], a = stops[max(j, 1) - 1]
-        let t = Double((l - a.at) / (b.at - a.at))
-        return Color(.sRGB,
-                     red: (a.r + (b.r - a.r) * t) / 255,
-                     green: (a.g + (b.g - a.g) * t) / 255,
-                     blue: (a.b + (b.b - a.b) * t) / 255)
+        let t = (l - a.at) / (b.at - a.at)
+        return (
+            (a.r + (b.r - a.r) * t) / 255,
+            (a.g + (b.g - a.g) * t) / 255,
+            (a.b + (b.b - a.b) * t) / 255
+        )
+    }
+}
+
+struct NotchHalftoneBackground: View {
+    nonisolated static func prewarm() {
+        _ = HalftoneTexture.image
+    }
+
+    var body: some View {
+        Group {
+            if let texture = HalftoneTexture.image {
+                Image(decorative: texture, scale: HalftoneTexture.scale)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+            } else {
+                Color.black
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 
@@ -169,14 +216,91 @@ struct LimitRing: View {
     }
 }
 
+struct LimitWindowRow: View {
+    let remaining: Int
+    let title: String
+    let resetText: String
+    let diameter: CGFloat
+
+    var body: some View {
+        HStack(spacing: 10) {
+            ZStack {
+                LimitRing(remaining: remaining, diameter: diameter, lineWidth: 5)
+                VStack(spacing: 0) {
+                    Text("\(remaining)%")
+                        .font(.system(size: diameter > 54 ? 16 : 12, weight: .semibold, design: .rounded).monospacedDigit())
+                    Text("left").font(.system(size: 10)).foregroundStyle(.white.opacity(0.7))
+                }
+                .allowsHitTesting(false)
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                    .font(.system(size: 12, weight: .semibold))
+                Text(resetText)
+                    .font(.system(size: 11)).foregroundStyle(.white.opacity(0.75))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+struct PixelAvatar: View {
+    let seedKey: String
+    let imageURL: URL?
+    let size: CGFloat
+
+    var body: some View {
+        AsyncImage(url: imageURL?.scheme == "https" ? imageURL : nil) { image in
+            image.resizable().scaledToFill()
+        } placeholder: {
+            // A stable, symmetric pixel portrait for accounts without a photo.
+            let seed = seedKey.utf8.reduce(UInt32(5381)) { $0 &* 33 &+ UInt32($1) }
+            let color = Color(hue: 0.50 + Double(seed % 160) / 1000, saturation: 0.52, brightness: 1)
+            Canvas { context, bounds in
+                let unit = bounds.width / 9
+                for row in 0..<5 {
+                    for col in 0..<5 {
+                        let bit = row * 3 + min(col, 4 - col)
+                        guard seed & (1 << bit) != 0 || (row == 2 && col == 2) else { continue }
+                        let rect = CGRect(x: CGFloat(col + 2) * unit, y: CGFloat(row + 2) * unit,
+                                          width: unit, height: unit)
+                        context.fill(Path(ellipseIn: rect), with: .color(color))
+                    }
+                }
+            }
+            .background(color.opacity(0.18)).background(Night.slate)
+        }
+        .id(seedKey)
+        .frame(width: size, height: size)
+        .clipShape(Circle())
+        .accessibilityHidden(true)
+    }
+}
+
 struct CodexMark: View {
+    var size: CGFloat = 18
+
     var body: some View {
         Image("CodexMark")
             .renderingMode(.template)
             .resizable()
-            .frame(width: 18, height: 18)
+            .frame(width: size, height: size)
             .foregroundStyle(.white)
             .accessibilityLabel("Codex")
+    }
+}
+
+struct AntigravityMark: View {
+    var size: CGFloat = 17
+
+    var body: some View {
+        Image("AntigravityMark")
+            .renderingMode(.template)
+            .resizable()
+            .frame(width: size, height: size)
+            .foregroundStyle(.white)
+            .accessibilityLabel("Antigravity")
     }
 }
 

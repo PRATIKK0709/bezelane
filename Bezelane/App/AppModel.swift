@@ -1,6 +1,17 @@
 import AppKit
 import Combine
 
+enum NotchTab: String {
+    case controls
+    case codex
+    case antigravity
+}
+
+enum LimitProvider: String {
+    case codex
+    case antigravity
+}
+
 struct LoginState {
     var id = UUID()
     var url: URL?
@@ -21,7 +32,8 @@ final class AppModel: ObservableObject {
     @Published var selectedID: UUID?
     @Published var stats: [UUID: AccountStats] = [:]
     @Published var expanded = false
-    @Published var controls = true
+    @Published var tab: NotchTab = .controls
+    @Published var limitProvider: LimitProvider
     @Published var pinned = false
     @Published var adding = false
     @Published var confirmingRemove = false
@@ -29,6 +41,10 @@ final class AppModel: ObservableObject {
     @Published var loginError: String?
     @Published var refreshing = false
     @Published var codexMissing = false
+    @Published var antigravity = AntigravityStats()
+    @Published var selectedAntigravityGroup: String?
+    @Published var refreshingAntigravity = false
+    @Published var agyMissing = false
     @Published var geometry = NotchGeometry()
     @Published var showWings: Bool
     @Published var track: NowPlaying?
@@ -36,10 +52,13 @@ final class AppModel: ObservableObject {
     @Published var playbackFailed = false
 
     private var binary: String?
+    private var agyBinary: String?
     private var loginServer: CodexServer?
     private var loginHome: String?
     private var lastRefresh = Date.distantPast
+    private var lastAgyRefresh = Date.distantPast
     private var refreshAgain = false
+    private var refreshAgyAgain = false
 
     // Keep the existing ~/.notchcodex homes so upgrades preserve account sign-ins.
     private let root = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".notchcodex")
@@ -57,7 +76,21 @@ final class AppModel: ObservableObject {
         return track.playing != false || keepPlaybackVisible
     }
     var openHeight: CGFloat {
-        controls && !showsPlayback ? Metrics.compactOpenHeight : Metrics.openHeight
+        tab == .controls && !showsPlayback ? Metrics.compactOpenHeight : Metrics.openHeight
+    }
+    var effectiveWingProvider: LimitProvider {
+        if limitProvider == .codex && accounts.isEmpty && antigravity.tightest != nil {
+            return .antigravity
+        }
+        return limitProvider
+    }
+    var closedWingRemaining: Int? {
+        switch effectiveWingProvider {
+        case .codex:
+            return selected.flatMap { stats[$0.id]?.tightest?.remaining }
+        case .antigravity:
+            return antigravity.tightest?.remaining
+        }
     }
 
     init() {
@@ -65,6 +98,8 @@ final class AppModel: ObservableObject {
             UserDefaults.standard.register(defaults: previous.filter { ["selected", "showWings"].contains($0.key) })
         }
         showWings = UserDefaults.standard.object(forKey: "showWings") as? Bool ?? true
+        let savedProvider = UserDefaults.standard.string(forKey: "limitProvider") ?? ""
+        limitProvider = LimitProvider(rawValue: savedProvider) ?? .codex
         try? FileManager.default.createDirectory(at: accountsRoot, withIntermediateDirectories: true,
                                                  attributes: [.posixPermissions: 0o700])
         if let data = try? Data(contentsOf: listFile),
@@ -95,16 +130,39 @@ final class AppModel: ObservableObject {
         return binary
     }
 
-    func setExpanded(_ isExpanded: Bool) {
-        expanded = isExpanded
-        if isExpanded {
-            if track?.playing == true { keepPlaybackVisible = true }
+    func selectTab(_ newTab: NotchTab) {
+        tab = newTab
+        confirmingRemove = false
+        switch newTab {
+        case .codex:
+            limitProvider = .codex
+            UserDefaults.standard.set(LimitProvider.codex.rawValue, forKey: "limitProvider")
             refreshIfStale()
-        } else {
-            adding = false
-            confirmingRemove = false
-            keepPlaybackVisible = false
+        case .antigravity:
+            limitProvider = .antigravity
+            UserDefaults.standard.set(LimitProvider.antigravity.rawValue, forKey: "limitProvider")
+            refreshAntigravityIfStale()
+        case .controls:
+            break
         }
+    }
+
+    func beginExpand() {
+        expanded = true
+        if track?.playing == true { keepPlaybackVisible = true }
+        refreshIfStale()
+        refreshAntigravityIfStale()
+    }
+
+    func beginCollapse() {
+        expanded = false
+    }
+
+    func finishCollapse() {
+        guard !expanded else { return }
+        adding = false
+        confirmingRemove = false
+        keepPlaybackVisible = false
     }
 
     func refreshPlayback() async {
@@ -129,6 +187,46 @@ final class AppModel: ObservableObject {
 
     func refreshIfStale() {
         if Date().timeIntervalSince(lastRefresh) > 60 { Task { await refresh() } }
+    }
+
+    func refreshAll() async {
+        async let codexTask: Void = refresh()
+        async let agyTask: Void = refreshAntigravity()
+        _ = await (codexTask, agyTask)
+    }
+
+    private func locateAgy() async -> String? {
+        if let agyBinary, FileManager.default.isExecutableFile(atPath: agyBinary) { return agyBinary }
+        agyBinary = await Task.detached { AgyLocator.find() }.value
+        agyMissing = agyBinary == nil
+        return agyBinary
+    }
+
+    func refreshAntigravityIfStale() {
+        if Date().timeIntervalSince(lastAgyRefresh) > 120 { Task { await refreshAntigravity() } }
+    }
+
+    func refreshAntigravity() async {
+        if refreshingAntigravity { refreshAgyAgain = true; return }
+        refreshingAntigravity = true
+        defer { refreshingAntigravity = false }
+        repeat {
+            refreshAgyAgain = false
+            lastAgyRefresh = Date()
+            guard let binary = await locateAgy() else { return }
+            let fresh = await Task.detached { await AntigravityService.fetch(binary: binary) }.value
+            var merged = fresh
+            // Keep the last good limits if this attempt failed.
+            if merged.groups.isEmpty {
+                merged.groups = antigravity.groups
+                if merged.account == nil { merged.account = antigravity.account }
+                if merged.updated == nil { merged.updated = antigravity.updated }
+            }
+            antigravity = merged
+            if selectedAntigravityGroup == nil || !merged.groups.contains(where: { $0.name == selectedAntigravityGroup }) {
+                selectedAntigravityGroup = merged.groups.first?.name
+            }
+        } while refreshAgyAgain
     }
 
     func refresh() async {
