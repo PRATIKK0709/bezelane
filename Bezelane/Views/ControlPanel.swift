@@ -35,40 +35,20 @@ private struct Cover: View {
 }
 
 struct ControlPanel: View {
-    @State private var track: NowPlaying?
-    @State private var mediaRefresh = 0
+    @ObservedObject var model: AppModel
     @State private var battery = Battery.read()
     @State private var brightness = MacControls.brightness
     @State private var volume = MacControls.volume
     @State private var muted = MacControls.muted
     @State private var dragging = false
-    @State private var playbackFailed = false
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                Cover(track: track).id(track?.trackID)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(track?.title ?? "Playback").font(.system(size: 14, weight: .semibold))
-                    Text(subtitle)
-                        .font(.system(size: 11)).foregroundStyle(.white.opacity(0.72))
-                }
-                .lineLimit(1)
-                .help([track?.title, subtitle].compactMap { $0 }.joined(separator: " — "))
-                Spacer(minLength: 0)
-                HStack(spacing: 3) {
-                    transport(.previous, "backward.fill", "Previous track")
-                    if let playing = track?.playing {
-                        transport(.toggle, playing ? "pause.fill" : "play.fill", playing ? "Pause" : "Resume")
-                    } else {
-                        transport(.toggle, "playpause.fill", "Play or pause")
-                    }
-                    transport(.next, "forward.fill", "Next track")
-                }
-                .fixedSize()
+            if model.showsPlayback, let track = model.track {
+                playbackRow(track)
+                    .transition(.opacity)
+                Spacer(minLength: 6)
             }
-            .frame(height: 44)
-            Spacer(minLength: 6)
             VStack(spacing: 6) {
                 level("Brightness", "sun.max.fill", $brightness) { MacControls.brightness = $0 }
                 level("Volume", muted == true ? "speaker.slash.fill" : "speaker.wave.2.fill", $volume) {
@@ -95,12 +75,10 @@ struct ControlPanel: View {
             .font(.system(size: 12, weight: .medium))
             .frame(height: 28)
         }
-        .task(id: mediaRefresh) {
+        .task {
             while !Task.isCancelled {
-                let preferred = track?.pid
-                let item = await Task.detached { NowPlaying.current(preferred: preferred) }.value
-                guard !Task.isCancelled else { return }
-                if track != item { playbackFailed = false; track = item }
+                await model.refreshPlayback()
+                if Task.isCancelled { return }
                 try? await Task.sleep(for: .seconds(1))
             }
         }
@@ -118,9 +96,33 @@ struct ControlPanel: View {
         }
     }
 
-    private var subtitle: String {
-        if playbackFailed { return "Playback unavailable" }
-        guard let track else { return MacControls.sendMedia == nil ? "Playback unavailable" : "System media" }
+    private func playbackRow(_ track: NowPlaying) -> some View {
+        HStack(spacing: 10) {
+            Cover(track: track).id(track.trackID)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(track.title).font(.system(size: 14, weight: .semibold))
+                Text(subtitle(for: track))
+                    .font(.system(size: 11)).foregroundStyle(.white.opacity(0.72))
+            }
+            .lineLimit(1)
+            .help([track.title, subtitle(for: track)].compactMap { $0 }.joined(separator: " — "))
+            Spacer(minLength: 0)
+            HStack(spacing: 3) {
+                transport(.previous, "backward.fill", "Previous track")
+                if let playing = track.playing {
+                    transport(.toggle, playing ? "pause.fill" : "play.fill", playing ? "Pause" : "Resume")
+                } else {
+                    transport(.toggle, "playpause.fill", "Play or pause")
+                }
+                transport(.next, "forward.fill", "Next track")
+            }
+            .fixedSize()
+        }
+        .frame(height: 44)
+    }
+
+    private func subtitle(for track: NowPlaying) -> String {
+        if model.playbackFailed { return "Playback unavailable" }
         return track.artist.isEmpty ? track.source : track.artist
     }
 
@@ -131,15 +133,15 @@ struct ControlPanel: View {
 
     private func transport(_ command: MacControls.Playback, _ symbol: String, _ label: String) -> some View {
         Button {
-            if let track, !track.player.isBrowser {
+            if let track = model.track, !track.player.isBrowser {
                 Task {
                     let success = await Task.detached { track.send(command) }.value
-                    playbackFailed = !success
-                    mediaRefresh += 1
+                    model.playbackFailed = !success
+                    await model.refreshPlayback()
                 }
             } else {
-                playbackFailed = MacControls.sendMedia?(command.rawValue, nil) != true
-                mediaRefresh += 1
+                model.playbackFailed = MacControls.sendMedia?(command.rawValue, nil) != true
+                Task { await model.refreshPlayback() }
             }
         } label: {
             Image(systemName: symbol)
@@ -149,7 +151,7 @@ struct ControlPanel: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled((track == nil || track?.player.isBrowser == true) && MacControls.sendMedia == nil)
+        .disabled(model.track?.player.isBrowser == true && MacControls.sendMedia == nil)
         .help(label).accessibilityLabel(label)
     }
 

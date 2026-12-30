@@ -2,6 +2,7 @@
 
 import SwiftUI
 import AppKit
+import Combine
 
 final class NotchPanel: NSPanel {
     override var canBecomeKey: Bool { true }
@@ -20,6 +21,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var panel: NotchPanel!
     private var statusItem: NSStatusItem!
     private var timers: [Timer] = []
+    private var cancellables: Set<AnyCancellable> = []
     private var insideTicks = 0
     private var outsideTicks = 0
 
@@ -46,6 +48,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NotificationCenter.default.addObserver(
             self, selector: #selector(measureScreen),
             name: NSApplication.didChangeScreenParametersNotification, object: nil)
+
+        Publishers.CombineLatest3(model.$controls, model.$track, model.$keepPlaybackVisible)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _, _, _ in
+                guard let self, self.model.expanded else { return }
+                self.updateExpandedHeight(self.model.openHeight)
+            }
+            .store(in: &cancellables)
 
         timers = [
             Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
@@ -85,8 +95,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let width = expanded
             ? Metrics.openWidth + Metrics.openFlare * 2
             : g.notchWidth + (model.showWings ? Metrics.wing * 2 : 0) + Metrics.closedFlare * 2
-        let height = expanded ? Metrics.openHeight : g.notchHeight
+        let height = expanded ? model.openHeight : g.notchHeight
         return NSRect(x: g.midX - width / 2, y: g.screenTop - height, width: width, height: height)
+    }
+
+    private func updateExpandedHeight(_ targetHeight: CGFloat) {
+        guard model.expanded else { return }
+        let targetFrame = frame(expanded: true)
+        if targetHeight >= panel.frame.height {
+            panel.setFrame(targetFrame, display: true)
+        } else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.38) { [weak self] in
+                guard let self, self.model.expanded, self.model.openHeight == targetHeight else { return }
+                self.panel.setFrame(self.frame(expanded: true), display: true)
+            }
+        }
     }
 
     private func trackMouse() {
@@ -97,6 +120,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         insideTicks = inside ? insideTicks + 1 : 0
         outsideTicks = inside ? 0 : outsideTicks + 1
 
+        if !model.expanded && insideTicks == 1 && !model.pinned {
+            Task { await model.refreshPlayback() }
+        }
         if !model.expanded && (insideTicks >= 2 || model.pinned) {
             open()
         } else if model.expanded && !model.pinned && outsideTicks >= 5 && NSEvent.pressedMouseButtons == 0 {
@@ -105,15 +131,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func open() {
+        model.setExpanded(true)
         panel.setFrame(frame(expanded: true), display: true)
-        model.expanded = true
-        model.refreshIfStale()
+        Task { await model.refreshPlayback() }
     }
 
     private func close() {
-        model.expanded = false
-        model.adding = false
-        model.confirmingRemove = false
+        model.setExpanded(false)
         // Shrink the window after the animation, so it never blocks clicks underneath.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
             guard let self, !self.model.expanded else { return }

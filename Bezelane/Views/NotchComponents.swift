@@ -4,6 +4,7 @@ enum Metrics {
     static let wing: CGFloat = 58
     static let openWidth: CGFloat = 392
     static let openHeight: CGFloat = 232
+    static let compactOpenHeight: CGFloat = 166
     static let closedFlare: CGFloat = 6
     static let openFlare: CGFloat = 14
 }

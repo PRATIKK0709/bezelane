@@ -31,6 +31,9 @@ final class AppModel: ObservableObject {
     @Published var codexMissing = false
     @Published var geometry = NotchGeometry()
     @Published var showWings: Bool
+    @Published var track: NowPlaying?
+    @Published private(set) var keepPlaybackVisible = false
+    @Published var playbackFailed = false
 
     private var binary: String?
     private var loginServer: CodexServer?
@@ -49,6 +52,13 @@ final class AppModel: ObservableObject {
     var selected: Account? { accounts.first { $0.id == selectedID } ?? accounts.first }
     var hasSystemAccount: Bool { accounts.contains { $0.isSystem } }
     var isAddingAccount: Bool { adding || login != nil || accounts.isEmpty }
+    var showsPlayback: Bool {
+        guard let track else { return false }
+        return track.playing != false || keepPlaybackVisible
+    }
+    var openHeight: CGFloat {
+        controls && !showsPlayback ? Metrics.compactOpenHeight : Metrics.openHeight
+    }
 
     init() {
         if let previous = UserDefaults.standard.persistentDomain(forName: "com.pratikray.testmac") {
@@ -83,6 +93,38 @@ final class AppModel: ObservableObject {
         binary = await Task.detached { CodexLocator.find() }.value
         codexMissing = binary == nil
         return binary
+    }
+
+    func setExpanded(_ isExpanded: Bool) {
+        expanded = isExpanded
+        if isExpanded {
+            if track?.playing == true { keepPlaybackVisible = true }
+            refreshIfStale()
+        } else {
+            adding = false
+            confirmingRemove = false
+            keepPlaybackVisible = false
+        }
+    }
+
+    func refreshPlayback() async {
+        let preferred = track?.pid
+        let item = await Task.detached { NowPlaying.current(preferred: preferred) }.value
+        applyPlayback(item)
+    }
+
+    func applyPlayback(_ item: NowPlaying?) {
+        if track != item {
+            playbackFailed = false
+            track = item
+        }
+        if let item {
+            if item.playing == true && expanded {
+                keepPlaybackVisible = true
+            }
+        } else {
+            keepPlaybackVisible = false
+        }
     }
 
     func refreshIfStale() {

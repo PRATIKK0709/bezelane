@@ -10,14 +10,15 @@ struct NotchView: View {
         return geometry.notchWidth + (model.showWings ? Metrics.wing * 2 : 0)
     }
     private var flare: CGFloat { model.expanded ? Metrics.openFlare : Metrics.closedFlare }
-    private var height: CGFloat { model.expanded ? Metrics.openHeight : geometry.notchHeight }
+    private var openHeight: CGFloat { model.openHeight }
+    private var height: CGFloat { model.expanded ? openHeight : geometry.notchHeight }
 
     var body: some View {
         let shape = NotchShape(flare: flare, radius: model.expanded ? 24 : 10)
         ZStack(alignment: .top) {
             if model.expanded {
                 openContent
-                    .frame(width: Metrics.openWidth, height: Metrics.openHeight, alignment: .top)
+                    .frame(width: Metrics.openWidth, height: openHeight, alignment: .top)
                     .transition(.opacity)
             } else if model.showWings {
                 closedContent.transition(.opacity)
@@ -38,7 +39,7 @@ struct NotchView: View {
                             .init(color: .black.opacity(0.65), location: 0.89)
                         ], startPoint: .top, endPoint: .bottom)
                     }
-                    .frame(width: Metrics.openWidth + Metrics.openFlare * 2, height: Metrics.openHeight)
+                    .frame(width: Metrics.openWidth + Metrics.openFlare * 2, height: openHeight)
                     .opacity(!model.controls && model.isAddingAccount ? 0.4 : 1)
                     .transition(.opacity)
             }
@@ -46,6 +47,7 @@ struct NotchView: View {
         .background(Color.black)
         .clipShape(shape)
         .animation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.92), value: model.expanded)
+        .animation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.92), value: openHeight)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .ignoresSafeArea()
         .foregroundStyle(.white)
@@ -78,7 +80,7 @@ struct NotchView: View {
             topBar
             VStack(alignment: .leading, spacing: 10) {
                 if model.controls {
-                    ControlPanel()
+                    ControlPanel(model: model)
                 } else {
                     CodexLimitsView(model: model)
                 }
