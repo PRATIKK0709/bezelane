@@ -19,9 +19,10 @@ Thanks for helping improve Bezelane!
 
 ## Code Organization
 
-Keep responsibilities cleanly separated across the four module folders inside `Bezelane/`:
+Keep responsibilities cleanly separated across the module folders inside `Bezelane/`:
 
 - `App/` — App lifecycle, windowing (`NSPanel`), status bar menu, and `AppModel` state.
+- `Antigravity/` — Antigravity CLI (`agy`) discovery, usage/login parser, and models.
 - `Codex/` — Codex CLI discovery, `app-server` JSON-RPC client, and data/formatting models.
 - `System/` — Hardware APIs (`IOKit`, `CoreAudio`, `DisplayServices`, `MediaRemote`) and `NowPlaying` Apple Events.
 - `Views/` — SwiftUI views, shared notch geometry/components, and theme tokens.

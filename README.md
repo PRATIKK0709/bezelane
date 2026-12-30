@@ -5,7 +5,7 @@
 <h1 align="center">Bezelane</h1>
 
 <p align="center">
-  Mac controls and OpenAI Codex rate limits, right inside your MacBook notch.
+  Mac controls, OpenAI Codex, and Google Antigravity rate limits, right inside your MacBook notch.
 </p>
 
 <p align="center">
@@ -17,20 +17,21 @@
 
 ---
 
-Bezelane is a lightweight native macOS utility (`LSUIElement`, no Dock icon) that turns the area around your MacBook notch into a hover-activated control drawer for media, hardware controls, and multi-account [OpenAI Codex CLI](https://github.com/openai/codex) rate limits.
+Bezelane is a lightweight native macOS utility (`LSUIElement`, no Dock icon) that turns the area around your MacBook notch into a hover-activated control drawer for media, hardware controls, and multi-provider AI rate limits ([OpenAI Codex CLI](https://github.com/openai/codex) & [Google Antigravity CLI](https://antigravity.google)).
 
 ## Features
 
 ### Mac Controls
-- **Now Playing & Transport** — Play/pause, next/previous track, and live cover artwork for **Spotify** and **Apple Music** (plus optional active **YouTube** tabs in **Safari** or **Google Chrome** enabled from the menu bar icon), with system MediaRemote fallback.
+- **Now Playing & Transport** — Play/pause, next/previous track, and live cover artwork for **Spotify** and **Apple Music** (plus optional active **YouTube** tabs in **Safari** or **Google Chrome** enabled from the menu bar icon), with system MediaRemote fallback. The playback row collapses dynamically when nothing is playing.
 - **Brightness & Audio** — Direct display brightness slider (`DisplayServices`) and default output volume + mute toggle (`CoreAudio`).
 - **Power Status** — Internal battery percentage and charging/adapter status (`IOKit`).
 
-### Codex Rate Limits
-- **Notch Wings** — Optional compact Codex mark and tightest remaining rate-limit ring beside the notch (toggleable from the menu bar).
-- **Multi-Account Tracking** — Sign in with a browser or device code via `codex app-server`, or import your Mac's existing `~/.codex` session.
-- **Limit Rings & Countdown** — Inspect remaining percentages across active rate windows (e.g., 5-hour and weekly limits) with live reset countdowns and account plan badges.
-- **Quick Terminal Switch** — One-click copy of the `CODEX_HOME='...' codex` launch command for the selected account.
+### Codex & Antigravity Rate Limits
+- **Notch Wings** — Optional compact mark and tightest remaining rate-limit ring beside the notch (switches with your selected Codex or Antigravity tab, toggleable from the menu bar).
+- **Codex Multi-Account Tracking** — Sign in with a browser or device code via `codex app-server`, or import your Mac's existing `~/.codex` session.
+- **Antigravity Quota Tracking** — Reads your active `agy login --status` session and live `agy usage --json` limit groups and windows (5-hour & weekly) directly from the Antigravity CLI.
+- **Limit Rings & Countdown** — Inspect remaining percentages across active rate windows with live reset countdowns and account/group badges.
+- **Quick Terminal Commands** — One-click copy of `CODEX_HOME='...' codex` or `agy usage` / `agy login` for Terminal.
 
 ### Notch-Native Windowing
 - **Exact Geometry** — Reads `NSScreen.auxiliaryTopLeftArea` and `auxiliaryTopRightArea` so the drawer aligns cleanly around the physical camera notch at any display scaling, and renders a compact menu-bar notch on external displays.
@@ -85,7 +86,7 @@ To package a DMG locally using the assets in [`Packaging/`](Packaging):
 ## Requirements
 
 - **macOS 14.0 (Sonoma)** or later (`arm64` and `x86_64` Universal binary).
-- **Codex CLI** (`npm i -g @openai/codex`) installed on your Mac if you want to monitor Codex rate limits.
+- **Codex CLI** (`npm i -g @openai/codex`) and/or **Antigravity CLI** (`agy`) installed on your Mac if you want to monitor AI rate limits.
 
 ---
 
@@ -96,6 +97,9 @@ Bezelane/
 ├── App/
 │   ├── BezelaneApp.swift        # @main entry point, AppDelegate, NotchPanel, status bar menu
 │   └── AppModel.swift           # Observable state, ~/.notchcodex storage, login & refresh logic
+├── Antigravity/
+│   ├── AntigravityModels.swift  # Antigravity account, group, bucket, and stats models
+│   └── AntigravityService.swift # agy CLI locator and usage/login status parser
 ├── Codex/
 │   ├── CodexModels.swift        # Account, rate window, profile, and formatting models
 │   └── CodexServer.swift        # Codex binary locator, JSON-RPC client, and usage fetcher
@@ -103,10 +107,11 @@ Bezelane/
 │   ├── MacControls.swift        # Battery, DisplayServices brightness, CoreAudio, MediaRemote
 │   └── NowPlaying.swift         # Spotify, Apple Music, and Safari/Chrome YouTube via Apple Events
 ├── Views/
-│   ├── NotchComponents.swift    # Shared palette, metrics, NotchShape, halftone canvas, LimitRing
+│   ├── NotchComponents.swift    # Shared palette, metrics, NotchShape, cached halftone, LimitRing
 │   ├── NotchView.swift          # Main notch shell, closed wings, and top switcher bar
+│   ├── AntigravityLimitsView.swift # Antigravity quota rings, group switcher, and footer
 │   ├── CodexLimitsView.swift    # Account detail, limit rings, switcher, and sign-in panel
-│   └── ControlPanel.swift       # Media artwork/transport, brightness/volume sliders, battery
+│   └── ControlPanel.swift       # Dynamic media artwork/transport, sliders, and battery row
 ├── Assets.xcassets/
 └── Bezelane.entitlements
 Packaging/
