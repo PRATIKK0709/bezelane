@@ -10,7 +10,7 @@ final class NotchPanel: NSPanel {
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
 }
 
-final class FirstClickHostingView<Content: View>: NSHostingView<Content> {
+final class FirstClickHostingView: NSHostingView<NotchView> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
@@ -123,7 +123,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func makeStatusItem() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        statusItem.button?.image = NSImage(named: "CodexMark")
+        statusItem.button?.image = NSImage(named: "BezelaneMark")
         statusItem.button?.setAccessibilityLabel("Bezelane")
         let menu = NSMenu()
         menu.addItem(withTitle: "Open (keep open)", action: #selector(pinOpen), keyEquivalent: "")
