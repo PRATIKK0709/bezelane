@@ -1,5 +1,20 @@
 import Foundation
 
+nonisolated struct AgyAccount: Codable, Identifiable, Equatable, Sendable {
+    var id = UUID()
+    var home: String
+    var isSystem: Bool          // true = system macOS Keychain agy login
+    var email: String?
+    var authMethod: String?
+
+    var shortName: String {
+        if let name = email?.split(separator: "@").first, !name.isEmpty {
+            return String(name)
+        }
+        return isSystem ? "This Mac" : "Antigravity"
+    }
+}
+
 nonisolated struct AntigravityAccount: Equatable, Sendable {
     var email: String
     var authMethod: String

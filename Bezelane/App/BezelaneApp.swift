@@ -50,11 +50,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self, selector: #selector(measureScreen),
             name: NSApplication.didChangeScreenParametersNotification, object: nil)
 
-        Publishers.CombineLatest3(model.$tab, model.$track, model.$keepPlaybackVisible)
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _, _, _ in
-                guard let self, self.isPanelOpen, self.model.expanded else { return }
-                self.updateExpandedHeight(self.model.openHeight)
+        model.objectWillChange
+            .sink { [weak self] _ in
+                DispatchQueue.main.async {
+                    guard let self, self.isPanelOpen, self.model.expanded else { return }
+                    let target = self.model.openHeight
+                    if abs(self.panel.frame.height - target) > 0.5 {
+                        self.updateExpandedHeight(target)
+                    }
+                }
             }
             .store(in: &cancellables)
 
@@ -103,7 +107,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func updateExpandedHeight(_ targetHeight: CGFloat) {
-        guard isPanelOpen, model.expanded else { return }
+        guard isPanelOpen, model.expanded, abs(panel.frame.height - targetHeight) > 0.5 else { return }
         let targetFrame = frame(expanded: true)
         if targetHeight >= panel.frame.height {
             panel.setFrame(targetFrame, display: true)

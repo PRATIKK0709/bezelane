@@ -39,7 +39,8 @@ struct NotchView: View {
                         let midStop: CGFloat = switch model.tab {
                         case .controls: 0.69
                         case .codex: model.accounts.count > 1 ? 0.55 : 0.63
-                        case .antigravity: model.antigravity.groups.count > 1 ? 0.55 : 0.63
+                        case .antigravity:
+                            (model.agyAccounts.count > 1 || (model.selectedAgyStats?.groups.count ?? 0) > 1) ? 0.55 : 0.63
                         }
                         LinearGradient(stops: [
                             .init(color: .clear, location: 0.30),
@@ -52,7 +53,8 @@ struct NotchView: View {
                     }
                     .frame(width: Metrics.openWidth + Metrics.openFlare * 2, height: openHeight, alignment: .bottom)
                     .clipped()
-                    .opacity(model.tab == .codex && model.isAddingAccount ? 0.4 : 1)
+                    .opacity((model.tab == .codex && model.isAddingAccount)
+                             || (model.tab == .antigravity && model.isAddingAgyAccount) ? 0.4 : 1)
                     .transition(.opacity)
             }
         }
@@ -156,6 +158,12 @@ struct NotchView: View {
                         Task { await model.refreshAntigravity() }
                     }
                     .disabled(model.refreshingAntigravity)
+                    IconButton(model.addingAgy ? "xmark" : "plus", model.addingAgy ? "Back" : "Add account") {
+                        model.confirmingRemoveAgy = false
+                        model.addingAgy.toggle()
+                        if !model.addingAgy { model.agyLoginError = nil }
+                    }
+                    .disabled(model.agyLogin != nil || model.agyAccounts.isEmpty)
                 }
                 IconButton(model.pinned ? "pin.fill" : "pin", model.pinned ? "Unpin" : "Keep open") {
                     model.pinned.toggle()
