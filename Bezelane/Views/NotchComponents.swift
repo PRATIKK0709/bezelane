@@ -5,6 +5,7 @@ nonisolated enum Metrics {
     static let wing: CGFloat = 58
     static let openWidth: CGFloat = 392
     static let openHeight: CGFloat = 232
+    static let antigravityMultiOpenHeight: CGFloat = 268
     static let compactOpenHeight: CGFloat = 166
     static let closedFlare: CGFloat = 6
     static let openFlare: CGFloat = 14
@@ -55,7 +56,7 @@ private nonisolated enum HalftoneTexture {
 
     private static func render() -> CGImage? {
         let width = Metrics.openWidth + Metrics.openFlare * 2
-        let height = Metrics.openHeight
+        let height = max(Metrics.openHeight, Metrics.antigravityMultiOpenHeight)
         let pixelW = Int(width * scale)
         let pixelH = Int(height * scale)
         guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),

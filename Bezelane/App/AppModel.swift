@@ -19,6 +19,12 @@ struct LoginState {
     var message = "Starting Codex…"
 }
 
+struct AgyLoginState {
+    var id = UUID()
+    var url: URL?
+    var message = "Starting Antigravity…"
+}
+
 struct NotchGeometry: Equatable {
     var notchWidth: CGFloat = 185
     var notchHeight: CGFloat = 32
@@ -41,8 +47,15 @@ final class AppModel: ObservableObject {
     @Published var loginError: String?
     @Published var refreshing = false
     @Published var codexMissing = false
-    @Published var antigravity = AntigravityStats()
-    @Published var selectedAntigravityGroup: String?
+    @Published var agyAccounts: [AgyAccount] = []
+    @Published var selectedAgyID: UUID?
+    @Published var agyStats: [UUID: AntigravityStats] = [:]
+    @Published var selectedAntigravityGroups: [UUID: String] = [:]
+    @Published var addingAgy = false
+    @Published var confirmingRemoveAgy = false
+    @Published var agyLogin: AgyLoginState?
+    @Published var agyLoginError: String?
+    @Published var hasSystemAgyLogin = false
     @Published var refreshingAntigravity = false
     @Published var agyMissing = false
     @Published var geometry = NotchGeometry()
@@ -55,6 +68,11 @@ final class AppModel: ObservableObject {
     private var agyBinary: String?
     private var loginServer: CodexServer?
     private var loginHome: String?
+    private var agyLoginProcess: AgyLoginProcess?
+    private var agyLoginHome: String?
+    private var agyRefreshTasks: [UUID: Task<(AgyAccount, AntigravityStats), Never>] = [:]
+    private var removingAgyIDs: Set<UUID> = []
+    private var needsInitialAgyImport = false
     private var lastRefresh = Date.distantPast
     private var lastAgyRefresh = Date.distantPast
     private var refreshAgain = false
@@ -64,22 +82,48 @@ final class AppModel: ObservableObject {
     private let root = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".notchcodex")
     private var accountsRoot: URL { root.appendingPathComponent("accounts") }
     private var listFile: URL { root.appendingPathComponent("accounts.json") }
+    private var agyAccountsRoot: URL { root.appendingPathComponent("agy-accounts") }
+    private var agyListFile: URL { root.appendingPathComponent("agy-accounts.json") }
     private var systemHome: String {
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex").path
+    }
+    private var systemAgyHome: String {
+        FileManager.default.homeDirectoryForCurrentUser.path
     }
 
     var selected: Account? { accounts.first { $0.id == selectedID } ?? accounts.first }
     var hasSystemAccount: Bool { accounts.contains { $0.isSystem } }
     var isAddingAccount: Bool { adding || login != nil || accounts.isEmpty }
+    var selectedAgy: AgyAccount? { agyAccounts.first { $0.id == selectedAgyID } ?? agyAccounts.first }
+    var selectedAgyStats: AntigravityStats? { selectedAgy.flatMap { agyStats[$0.id] } }
+    var hasSystemAgyAccount: Bool { agyAccounts.contains { $0.isSystem } }
+    var isAddingAgyAccount: Bool { addingAgy || agyLogin != nil || agyAccounts.isEmpty }
+    var selectedAntigravityGroup: String? {
+        get { selectedAgy.flatMap { selectedAntigravityGroups[$0.id] } }
+        set {
+            guard let id = selectedAgy?.id else { return }
+            selectedAntigravityGroups[id] = newValue
+        }
+    }
     var showsPlayback: Bool {
         guard let track else { return false }
         return track.playing != false || keepPlaybackVisible
     }
     var openHeight: CGFloat {
-        tab == .controls && !showsPlayback ? Metrics.compactOpenHeight : Metrics.openHeight
+        switch tab {
+        case .controls:
+            return !showsPlayback ? Metrics.compactOpenHeight : Metrics.openHeight
+        case .codex:
+            return Metrics.openHeight
+        case .antigravity:
+            let hasMultiGroups = (selectedAgyStats?.groups.count ?? 0) > 1
+            return (!isAddingAgyAccount && agyAccounts.count > 1 && hasMultiGroups)
+                ? Metrics.antigravityMultiOpenHeight
+                : Metrics.openHeight
+        }
     }
     var effectiveWingProvider: LimitProvider {
-        if limitProvider == .codex && accounts.isEmpty && antigravity.tightest != nil {
+        if limitProvider == .codex && accounts.isEmpty && selectedAgyStats?.tightest != nil {
             return .antigravity
         }
         return limitProvider
@@ -89,7 +133,7 @@ final class AppModel: ObservableObject {
         case .codex:
             return selected.flatMap { stats[$0.id]?.tightest?.remaining }
         case .antigravity:
-            return antigravity.tightest?.remaining
+            return selectedAgyStats?.tightest?.remaining
         }
     }
 
@@ -102,6 +146,8 @@ final class AppModel: ObservableObject {
         limitProvider = LimitProvider(rawValue: savedProvider) ?? .codex
         try? FileManager.default.createDirectory(at: accountsRoot, withIntermediateDirectories: true,
                                                  attributes: [.posixPermissions: 0o700])
+        try? FileManager.default.createDirectory(at: agyAccountsRoot, withIntermediateDirectories: true,
+                                                 attributes: [.posixPermissions: 0o700])
         if let data = try? Data(contentsOf: listFile),
            let saved = try? JSONDecoder().decode([Account].self, from: data) {
             accounts = saved
@@ -109,6 +155,31 @@ final class AppModel: ObservableObject {
             accounts = [Account(home: systemHome, isSystem: true)]
         }
         selectedID = UUID(uuidString: UserDefaults.standard.string(forKey: "selected") ?? "") ?? accounts.first?.id
+
+        if let data = try? Data(contentsOf: agyListFile),
+           let saved = try? JSONDecoder().decode([AgyAccount].self, from: data) {
+            var seenSystem = false
+            agyAccounts = saved.compactMap { entry in
+                if entry.isSystem {
+                    guard !seenSystem else { return nil }
+                    seenSystem = true
+                    var normalized = entry
+                    normalized.home = systemAgyHome
+                    return normalized
+                }
+                let expected = agyAccountsRoot.appendingPathComponent(entry.id.uuidString).path
+                guard AntigravityService.isValidManagedHome(expected, id: entry.id, under: agyAccountsRoot),
+                      URL(fileURLWithPath: entry.home).standardizedFileURL.path == expected else {
+                    return nil
+                }
+                var normalized = entry
+                normalized.home = expected
+                return normalized
+            }
+        } else {
+            needsInitialAgyImport = true
+        }
+        selectedAgyID = UUID(uuidString: UserDefaults.standard.string(forKey: "selectedAgy") ?? "") ?? agyAccounts.first?.id
     }
 
     private func save() {
@@ -116,11 +187,23 @@ final class AppModel: ObservableObject {
         UserDefaults.standard.set(selectedID?.uuidString, forKey: "selected")
     }
 
+    private func saveAgy() {
+        if let data = try? JSONEncoder().encode(agyAccounts) { try? data.write(to: agyListFile, options: .atomic) }
+        UserDefaults.standard.set(selectedAgyID?.uuidString, forKey: "selectedAgy")
+    }
+
     func select(_ account: Account) {
         selectedID = account.id
         adding = false
         confirmingRemove = false
         save()
+    }
+
+    func selectAgy(_ account: AgyAccount) {
+        selectedAgyID = account.id
+        addingAgy = false
+        confirmingRemoveAgy = false
+        saveAgy()
     }
 
     private func locate() async -> String? {
@@ -133,6 +216,7 @@ final class AppModel: ObservableObject {
     func selectTab(_ newTab: NotchTab) {
         tab = newTab
         confirmingRemove = false
+        confirmingRemoveAgy = false
         switch newTab {
         case .codex:
             limitProvider = .codex
@@ -162,6 +246,10 @@ final class AppModel: ObservableObject {
         guard !expanded else { return }
         adding = false
         confirmingRemove = false
+        if agyLogin == nil && agyLoginError == nil {
+            addingAgy = false
+        }
+        confirmingRemoveAgy = false
         keepPlaybackVisible = false
     }
 
@@ -214,18 +302,55 @@ final class AppModel: ObservableObject {
             refreshAgyAgain = false
             lastAgyRefresh = Date()
             guard let binary = await locateAgy() else { return }
-            let fresh = await Task.detached { await AntigravityService.fetch(binary: binary) }.value
-            var merged = fresh
-            // Keep the last good limits if this attempt failed.
-            if merged.groups.isEmpty {
-                merged.groups = antigravity.groups
-                if merged.account == nil { merged.account = antigravity.account }
-                if merged.updated == nil { merged.updated = antigravity.updated }
+            if !hasSystemAgyAccount {
+                hasSystemAgyLogin = await Task.detached { [home = systemAgyHome] in
+                    await AntigravityService.isSystemSignedIn(binary: binary, home: home)
+                }.value
+                if needsInitialAgyImport {
+                    needsInitialAgyImport = false
+                    if hasSystemAgyLogin {
+                        let sys = AgyAccount(home: systemAgyHome, isSystem: true)
+                        agyAccounts.append(sys)
+                        if selectedAgyID == nil { selectedAgyID = sys.id }
+                    }
+                }
+            } else {
+                needsInitialAgyImport = false
+                hasSystemAgyLogin = true
             }
-            antigravity = merged
-            if selectedAntigravityGroup == nil || !merged.groups.contains(where: { $0.name == selectedAntigravityGroup }) {
-                selectedAntigravityGroup = merged.groups.first?.name
+            let snapshot = agyAccounts.filter { !removingAgyIDs.contains($0.id) }
+            let managedRoot = agyAccountsRoot
+            let sysHome = systemAgyHome
+            await withTaskGroup(of: (AgyAccount, AntigravityStats).self) { group in
+                for account in snapshot {
+                    let task = Task {
+                        await AntigravityService.fetch(binary: binary, account: account,
+                                                       managedRoot: managedRoot, systemHome: sysHome)
+                    }
+                    agyRefreshTasks[account.id] = task
+                    group.addTask { await task.value }
+                }
+                for await (account, fresh) in group {
+                    agyRefreshTasks[account.id] = nil
+                    guard !removingAgyIDs.contains(account.id),
+                          let index = agyAccounts.firstIndex(where: { $0.id == account.id }) else { continue }
+                    if agyAccounts[index].email != account.email { agyStats[account.id] = nil }
+                    agyAccounts[index] = account
+                    var merged = fresh
+                    // Keep the last good limits if this attempt failed.
+                    if merged.groups.isEmpty {
+                        merged.groups = agyStats[account.id]?.groups ?? []
+                        if merged.account == nil { merged.account = agyStats[account.id]?.account }
+                        if merged.updated == nil { merged.updated = agyStats[account.id]?.updated }
+                    }
+                    agyStats[account.id] = merged
+                    let currentGroup = selectedAntigravityGroups[account.id]
+                    if currentGroup == nil || !merged.groups.contains(where: { $0.name == currentGroup }) {
+                        selectedAntigravityGroups[account.id] = merged.groups.first?.name
+                    }
+                }
             }
+            saveAgy()
         } while refreshAgyAgain
     }
 
@@ -326,7 +451,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func finishLogin(_ attemptID: UUID, accountID: UUID, success: Bool, error: String?) {
+    func finishLogin(_ attemptID: UUID, accountID: UUID, success: Bool, error: String?) {
         guard login?.id == attemptID, let home = loginHome else { return }
         loginServer?.stop()
         loginServer = nil
@@ -339,7 +464,7 @@ final class AppModel: ObservableObject {
             select(account)
             Task { await refresh() }
         } else {
-            removeFolder(home)
+            removeFolder(home, under: accountsRoot)
             loginError = error ?? "Sign-in did not finish"
         }
     }
@@ -347,7 +472,7 @@ final class AppModel: ObservableObject {
     func cancelLogin() {
         loginServer?.stop()
         loginServer = nil
-        if let loginHome { removeFolder(loginHome) }
+        if let loginHome { removeFolder(loginHome, under: accountsRoot) }
         loginHome = nil
         login = nil
     }
@@ -369,13 +494,160 @@ final class AppModel: ObservableObject {
                 }
                 server.stop()
             }
-            removeFolder(account.home)
+            removeFolder(account.home, under: accountsRoot)
         }
     }
 
-    private func removeFolder(_ path: String) {
+    // MARK: Antigravity Accounts
+
+    func addSystemAgyAccount() {
+        guard !hasSystemAgyAccount else { return }
+        let account = AgyAccount(home: systemAgyHome, isSystem: true)
+        agyAccounts.append(account)
+        selectAgy(account)
+        Task { await refreshAntigravity() }
+    }
+
+    func startAgyLogin() {
+        guard agyLogin == nil else { return }
+        let attempt = AgyLoginState()
+        agyLogin = attempt
+        agyLoginError = nil
+        let id = UUID()
+        let home = agyAccountsRoot.appendingPathComponent(id.uuidString)
+        agyLoginHome = home.path
+
+        Task {
+            do {
+                guard let binary = await locateAgy() else {
+                    throw AntigravityError(message: "Antigravity CLI (agy) was not found. Install it, then try again.")
+                }
+                guard AntigravityService.isValidManagedHome(home.path, id: id, under: agyAccountsRoot) else {
+                    throw AntigravityError(message: "Invalid Antigravity account directory.")
+                }
+                try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true,
+                                                        attributes: [.posixPermissions: 0o700])
+                guard agyLogin?.id == attempt.id else {
+                    removeAgyFolder(home.path, id: id)
+                    return
+                }
+                let proc = AgyLoginProcess(binary: binary, home: home.path)
+                agyLoginProcess = proc
+                proc.onURL = { [weak self] url in
+                    Task { @MainActor in
+                        guard let self, self.agyLogin?.id == attempt.id else { return }
+                        self.agyLogin?.url = url
+                        self.agyLogin?.message = "Finish signing in in your browser"
+                        NSWorkspace.shared.open(url)
+                    }
+                }
+                proc.onComplete = { [weak self] success, error in
+                    Task { @MainActor in
+                        self?.finishAgyLogin(attempt.id, accountID: id, home: home.path,
+                                             binary: binary, success: success, error: error)
+                    }
+                }
+                try proc.start()
+            } catch {
+                finishAgyLogin(attempt.id, accountID: id, home: home.path,
+                               binary: agyBinary, success: false, error: error.localizedDescription)
+            }
+        }
+    }
+
+    private func finishAgyLogin(_ attemptID: UUID, accountID: UUID, home: String,
+                                binary: String?, success: Bool, error: String?) {
+        let isActiveAttempt = agyLogin?.id == attemptID
+        if isActiveAttempt {
+            agyLoginProcess = nil
+            agyLoginHome = nil
+            agyLogin = nil
+        }
+        if success && isActiveAttempt {
+            let account = AgyAccount(id: accountID, home: home, isSystem: false)
+            agyAccounts.append(account)
+            selectAgy(account)
+            Task { await refreshAntigravity() }
+        } else if success {
+            let stale = AgyAccount(id: accountID, home: home, isSystem: false)
+            let managedRoot = agyAccountsRoot
+            Task {
+                if let binary {
+                    await AntigravityService.logout(binary: binary, account: stale, managedRoot: managedRoot)
+                }
+                removeAgyFolder(home, id: accountID)
+            }
+        } else {
+            removeAgyFolder(home, id: accountID)
+            if let error {
+                agyLoginError = error
+                addingAgy = true
+            }
+        }
+    }
+
+    func cancelAgyLogin() {
+        agyLoginProcess?.cancel()
+        agyLoginProcess = nil
+        agyLoginHome = nil
+        agyLogin = nil
+        agyLoginError = nil
+    }
+
+    func removeSelectedAgy() {
+        guard let account = selectedAgy else { return }
+        agyAccounts.removeAll { $0.id == account.id }
+        agyStats[account.id] = nil
+        selectedAntigravityGroups[account.id] = nil
+        selectedAgyID = agyAccounts.first?.id
+        confirmingRemoveAgy = false
+        saveAgy()
+        // The Mac's normal Keychain login is only hidden, never signed out.
+        guard !account.isSystem else {
+            Task { await refreshAntigravity() }
+            return
+        }
+        removingAgyIDs.insert(account.id)
+        let managedRoot = agyAccountsRoot
+        Task {
+            _ = await agyRefreshTasks[account.id]?.value
+            agyRefreshTasks[account.id] = nil
+            if let binary = await locateAgy() {
+                await AntigravityService.logout(binary: binary, account: account, managedRoot: managedRoot)
+            }
+            removeAgyFolder(account.home, id: account.id)
+            removingAgyIDs.remove(account.id)
+        }
+    }
+
+    private static func shellQuote(_ value: String) -> String {
+        "'" + value.replacingOccurrences(of: "'", with: "'\"'\"'") + "'"
+    }
+
+    func agyTerminalCommand(for account: AgyAccount) -> String? {
+        let bin = agyBinary ?? "agy"
+        let cmd = bin == "agy" ? "agy" : Self.shellQuote(bin)
+        let unsetFlags = AntigravityService.harnessEnvironmentKeys
+            .map { "-u \($0)" }
+            .joined(separator: " ")
+        if account.isSystem {
+            return "env \(unsetFlags) -u AGY_CLI_FORCE_FILE_TOKEN_STORAGE \(cmd)"
+        }
+        guard let home = AntigravityService.validatedHome(for: account, managedRoot: agyAccountsRoot,
+                                                           systemHome: systemAgyHome) else {
+            return nil
+        }
+        return "env \(unsetFlags) HOME=\(Self.shellQuote(home)) AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 \(cmd)"
+    }
+
+    private func removeAgyFolder(_ path: String, id: UUID) {
+        guard AntigravityService.isValidManagedHome(path, id: id, under: agyAccountsRoot) else { return }
+        try? FileManager.default.removeItem(atPath: path)
+    }
+
+    private func removeFolder(_ path: String, under folderRoot: URL) {
         // Only ever delete folders this app created.
-        guard path.hasPrefix(accountsRoot.path + "/") else { return }
+        guard AntigravityService.isSafeChildDirectory(path, under: folderRoot) else { return }
         try? FileManager.default.removeItem(atPath: path)
     }
 

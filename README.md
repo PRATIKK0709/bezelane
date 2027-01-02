@@ -29,9 +29,9 @@ Bezelane is a lightweight native macOS utility (`LSUIElement`, no Dock icon) tha
 ### Codex & Antigravity Rate Limits
 - **Notch Wings** — Optional compact mark and tightest remaining rate-limit ring beside the notch (switches with your selected Codex or Antigravity tab, toggleable from the menu bar).
 - **Codex Multi-Account Tracking** — Sign in with a browser or device code via `codex app-server`, or import your Mac's existing `~/.codex` session.
-- **Antigravity Quota Tracking** — Reads your active `agy login --status` session and live `agy usage --json` limit groups and windows (5-hour & weekly) directly from the Antigravity CLI.
+- **Antigravity Multi-Account Tracking** — Sign in with your Google account in a browser via `agy login` (stored in isolated `HOME` folders under `~/.notchcodex/agy-accounts`), or import your Mac's existing `agy` session, and inspect live `agy usage --json` limit groups and windows (5-hour & weekly).
 - **Limit Rings & Countdown** — Inspect remaining percentages across active rate windows with live reset countdowns and account/group badges.
-- **Quick Terminal Commands** — One-click copy of `CODEX_HOME='...' codex` or `agy usage` / `agy login` for Terminal.
+- **Quick Terminal Commands** — One-click copy of `CODEX_HOME='...' codex` or `HOME='...' AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy` for Terminal.
 
 ### Notch-Native Windowing
 - **Exact Geometry** — Reads `NSScreen.auxiliaryTopLeftArea` and `auxiliaryTopRightArea` so the drawer aligns cleanly around the physical camera notch at any display scaling, and renders a compact menu-bar notch on external displays.
@@ -99,7 +99,7 @@ Bezelane/
 │   └── AppModel.swift           # Observable state, ~/.notchcodex storage, login & refresh logic
 ├── Antigravity/
 │   ├── AntigravityModels.swift  # Antigravity account, group, bucket, and stats models
-│   └── AntigravityService.swift # agy CLI locator and usage/login status parser
+│   └── AntigravityService.swift # agy CLI locator, isolated browser login, and usage parser
 ├── Codex/
 │   ├── CodexModels.swift        # Account, rate window, profile, and formatting models
 │   └── CodexServer.swift        # Codex binary locator, JSON-RPC client, and usage fetcher
@@ -109,7 +109,7 @@ Bezelane/
 ├── Views/
 │   ├── NotchComponents.swift    # Shared palette, metrics, NotchShape, cached halftone, LimitRing
 │   ├── NotchView.swift          # Main notch shell, closed wings, and top switcher bar
-│   ├── AntigravityLimitsView.swift # Antigravity quota rings, group switcher, and footer
+│   ├── AntigravityLimitsView.swift # Antigravity quota rings, account/group switchers, and sign-in panel
 │   ├── CodexLimitsView.swift    # Account detail, limit rings, switcher, and sign-in panel
 │   └── ControlPanel.swift       # Dynamic media artwork/transport, sliders, and battery row
 ├── Assets.xcassets/
